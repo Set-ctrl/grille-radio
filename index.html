@@ -7,7 +7,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600&display=swap" rel="stylesheet">
 <style>
-/* Grille Tipik v1 (30/11/2026) : même univers que la page "Tipik en direct" */
+/* Grille Tipik v2 (30/11/2026) : ajout du bandeau "En ce moment" */
 :root{--bg:#14101c;--card:#211a2e;--line:#342a45;--ink:#f6f1fb;--mut:#b7a9c9;--pink:#ff2d87;--yel:#ffd23f}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif}
@@ -40,11 +40,35 @@ a{color:var(--yel)}
 .prog i{display:block;height:100%;background:var(--pink)}
 .foot{margin-top:22px;font-size:13px;color:var(--mut);text-align:center}
 @media(max-width:420px){li{grid-template-columns:62px minmax(0,1fr)}.img{display:none}}
+#np{margin-top:18px;display:grid;grid-template-columns:112px minmax(0,1fr);gap:16px;align-items:center;background:linear-gradient(135deg,#3a1030,#211a2e 70%);border-radius:20px;padding:14px;border:2px solid var(--pink)}
+#np.hidden{display:none}
+#npCover{width:112px;height:112px;border-radius:14px;object-fit:cover;background:var(--line);box-shadow:0 8px 24px rgba(0,0,0,.4)}
+.npLab{font:600 13px Inter,sans-serif;color:var(--pink);margin:0;display:flex;align-items:center;gap:6px}
+.npLab::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--pink);animation:blink 1.4s infinite}
+@keyframes blink{50%{opacity:.2}}
+@media (prefers-reduced-motion:reduce){.npLab::before{animation:none}}
+#npTitle{font:21px/1.15 "Archivo Black",sans-serif;margin:4px 0 0;overflow-wrap:anywhere}
+#npArtist{font:600 17px Inter,sans-serif;color:var(--yel);margin:2px 0 0}
+#npMeta{font-size:13px;color:var(--mut);margin:6px 0 0;font-variant-numeric:tabular-nums}
+#npShow{font-size:13px;color:var(--mut);margin:2px 0 0}
+#np .prog{margin-top:6px}
+@media(max-width:420px){#np{grid-template-columns:84px minmax(0,1fr)}#npCover{width:84px;height:84px}#npTitle{font-size:18px}}
 </style>
 </head>
 <body>
 <main>
   <h1>Grille <span>Tipik</span></h1>
+  <section id="np" class="hidden" aria-live="polite">
+    <img id="npCover" alt="">
+    <div>
+      <p class="npLab" id="npLab">En ce moment sur Tipik</p>
+      <p id="npTitle"></p>
+      <p id="npArtist"></p>
+      <div class="prog"><i id="npBar" style="width:0"></i></div>
+      <p id="npMeta"></p>
+      <p id="npShow"></p>
+    </div>
+  </section>
   <div class="bar">
     <button id="prev" type="button" aria-label="Jour précédent">‹ Veille</button>
     <button id="today" type="button">Aujourd'hui</button>
@@ -154,6 +178,52 @@ a{color:var(--yel)}
   $('next').addEventListener('click', () => show(shift(current, 1)));
   $('today').addEventListener('click', () => show(radioToday()));
   show(current);
+
+  // ---------- Bandeau "En ce moment" ----------
+  let np = null, npTimer = null;
+  const mmss = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+
+  function tickNow() {
+    if (!np || !np.track) return;
+    const t = np.track, start = new Date(t.start).getTime(), now = Date.now();
+    const el = now - start, dur = t.durationMs;
+    const over = dur && el > dur + 60000; // fini depuis plus d'une minute (pub, info, animation…)
+    $('npLab').textContent = over ? 'Dernier titre diffusé' : 'En ce moment sur Tipik';
+    $('npBar').style.width = dur ? Math.min(100, el / dur * 100) + '%' : '0';
+    $('npMeta').textContent = 'Depuis ' + hm(t.start) + (dur ? ' · ' + mmss(Math.min(el, dur)) + ' / ' + mmss(dur) : '');
+  }
+
+  async function loadNow() {
+    clearTimeout(npTimer);
+    let wait = 30000;
+    try {
+      const r = await fetch('/.netlify/functions/encours?channel=' + CHANNEL, {cache: 'no-store'});
+      const j = await r.json();
+      if (!r.ok || j.error) throw new Error(j.error || r.status);
+      np = j;
+      const t = j.track;
+      $('npTitle').textContent = t ? cap(t.title) : 'Pas de morceau annoncé';
+      $('npArtist').textContent = t ? cap(t.artist) : '';
+      if (t && t.cover) { $('npCover').src = t.cover; $('npCover').style.visibility = ''; } else { $('npCover').removeAttribute('src'); $('npCover').style.visibility = 'hidden'; }
+      const s = j.show, n = j.next;
+      $('npShow').textContent = (s ? cap(s.title) + ' (' + hm(s.start) + '–' + hm(s.end) + ')' : '') + (n ? ' · ensuite ' + cap(n.title) + ' à ' + hm(n.start) : '');
+      $('np').classList.remove('hidden');
+      tickNow();
+      // Recharger juste après la fin du morceau, ou au plus tard dans 30 s
+      if (t && t.durationMs) {
+        const left = new Date(t.start).getTime() + t.durationMs - Date.now() + 5000;
+        if (left > 3000 && left < wait) wait = left;
+      }
+    } catch (e) {
+      $('np').classList.add('hidden');
+      wait = 60000;
+    }
+    npTimer = setTimeout(loadNow, wait);
+  }
+
+  setInterval(tickNow, 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) loadNow(); });
+  loadNow();
 }
 </script>
 </body>
